@@ -655,6 +655,20 @@ _All profiling was conducted in **Flutter DevTools → Performance → Flutter F
 ### **Initial Observation (Baseline)**
 During baseline profiling, typing inside the search bar triggered a fetch operation on every keystroke. DevTools recorded multiple frames above 16 ms and CPU spikes each time the user typed rapidly. The timeline showed repeated bursts of work caused by excessive suggestion loading.
 
+### **Code Before**
+```dart
+void updateQuery(String value) {
+  _query = value;
+  _error = null;
+  notifyListeners();
+
+  // Load suggestions for non-empty queries
+  if (value.trim().isNotEmpty && value.length >= 2) {
+    _loadSuggestions(value);
+  }
+}
+```
+
 ### **Identified Problem**
 The search screen executed the suggestion-loading routine every time the user updated the text field. This caused:
 - Unnecessary backend calls  
