@@ -653,7 +653,10 @@ _All profiling was conducted in **Flutter DevTools → Performance → Flutter F
 ## 1. Search Optimization (Debounce on Suggestions)
 
 ### **Initial Observation (Baseline)**
-During baseline profiling, typing inside the search bar triggered a fetch operation on every keystroke. DevTools recorded multiple frames above 16 ms and CPU spikes each time the user typed rapidly. The timeline showed repeated bursts of work caused by excessive suggestion loading.
+During baseline profiling, typing inside the search bar triggered a fetch operation on every keystroke. DevTools recorded multiple frames above 17 ms and CPU spikes each time the user typed rapidly. The timeline showed repeated bursts of work caused by excessive suggestion loading.
+
+### **Performance Before**
+<img width="1432" height="553" alt="search_before" src="https://github.com/user-attachments/assets/f0f1fd07-7d20-4da5-9167-ef2972c0f5cc" />
 
 ### **Code Before**
 ```dart
@@ -679,6 +682,34 @@ As a result, the search experience felt "heavy," and the profiler showed visible
 
 ### **Micro-Optimization Strategy**
 A 350 ms debounce strategy was applied to the search input. Instead of processing on every keystroke, the ViewModel waits until the user briefly pauses typing. Only then are suggestions fetched and UI updates triggered.
+
+```dart
+void updateQuery(String value) {
+  _query = value;
+  _error = null;
+  notifyListeners();
+
+  _suggestionsDebounce?.cancel();
+
+  if (value.trim().isEmpty || value.length < 2) {
+    _suggestions.clear();
+    notifyListeners();
+    return;
+  }
+
+  _suggestionsDebounce = Timer(_suggestionsDebounceDuration, () {
+    _loadSuggestions(value);
+  });
+}
+
+@override
+void dispose() {
+  _suggestionsDebounce?.cancel();
+  super.dispose();
+}
+```
+### **Performance After**
+<img width="1427" height="568" alt="search_after" src="https://github.com/user-attachments/assets/edb25da9-6716-4d61-9c96-2390dae69046" />
 
 ### **Impact (After Profiling)**
 - Significantly fewer high-latency frames in the typing sequence   
