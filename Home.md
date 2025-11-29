@@ -729,8 +729,14 @@ The debounce mechanism improved responsiveness and reduced unnecessary workload.
 
 ### **Code Before**
 ```dart
-
+void updateTitle(String value) {
+  _data = _data.copyWith(title: value);
+  _clearMessages();
+  saveAsDraft(); // 
+  notifyListeners();
+}
 ```
+The same structure in other update functions.
 
 ### **Initial Observation (Baseline)**
 The Create News screen executed autosave operations too frequently. Each small text change triggered immediate disk writes, which caused frame delays and visible jank when typing longer content.
@@ -747,6 +753,49 @@ This degraded responsiveness and contributed to frame drops.
 
 ### **Micro-Optimization Strategy**
 Autosave was redesigned to run only when the user pauses typing for a short period (a **2-second throttle**). It also checks whether the content changed since the previous autosave, eliminating redundant saves.
+
+### **Implementation**
+
+```dart
+Timer? _autosaveTimer;
+static const Duration _autosaveDelay = Duration(seconds: 2);
+
+String _lastAutosavedTitle = '';
+String _lastAutosavedShortDescription = '';
+String _lastAutosavedLongDescription = '';
+
+bool get _hasChangesSinceLastAutosave =>
+    _data.title != _lastAutosavedTitle ||
+    _data.shortDescription != _lastAutosavedShortDescription ||
+    _data.longDescription != _lastAutosavedLongDescription;
+
+void _scheduleAutosaveIfNeeded() {
+  _autosaveTimer?.cancel();
+
+  if (!hasUnsavedChanges || !_hasChangesSinceLastAutosave) {
+    return;
+  }
+
+  _autosaveTimer = Timer(_autosaveDelay, () async {
+    final success = await saveAsDraft();
+    if (success) {
+      _lastAutosavedTitle = _data.title;
+      _lastAutosavedShortDescription = _data.shortDescription;
+      _lastAutosavedLongDescription = _data.longDescription;
+    }
+  });
+}
+
+void updateTitle(String value) {
+  _data = _data.copyWith(title: value);
+  _clearMessages();
+  _scheduleAutosaveIfNeeded();  // ✔ throttle
+  notifyListeners();
+}
+```
+
+### **Performance After**
+<img width="1430" height="570" alt="create_new_after" src="https://github.com/user-attachments/assets/af0b0c49-7e3c-445d-adb0-8ad433ac3985" />
 
 ### **Impact (After Profiling)**
 - Frame jank during typing dropped noticeably  
@@ -765,6 +814,30 @@ Switching between Bookmarks and History tabs triggered full reloads from local s
 
 In large datasets, the History list rendered slowly and introduced jank.
 
+### **Performance Before**
+<img width="1432" height="518" alt="bookmarks_history_before" src="https://github.com/user-attachments/assets/d9ff8153-4b8b-43b4-a0c7-8f0989f3e143" />
+
+### **Code Before**
+```dart
+Future<void> loadBookmarks() async {
+  _isLoadingBookmarks = true;
+  notifyListeners();
+
+  _bookmarks = await _bookmarkRepository.getBookmarks(); 
+  _isLoadingBookmarks = false;
+  notifyListeners();
+}
+
+Future<void> loadHistory() async {
+  _isLoadingHistory = true;
+  notifyListeners();
+
+  _history = await _historyRepository.getAllHistory(); 
+  _isLoadingHistory = false;
+  notifyListeners();
+}
+```
+
 ### **Identified Problem**
 Two inefficiencies were identified:
 1. Both lists were reloaded every time the user switched tabs.  
@@ -778,59 +851,46 @@ Two improvements were added:
 Explicit refresh operations continue to work normally.
 
 ### **Implementation**
-
 ```dart
-class CreateNewsViewModel extends ChangeNotifier {
-  String _title = '';
-  String _body = '';
-  Timer? _autosaveTimer;
-  static const _autosaveDelay = Duration(seconds: 2);
-  String _lastSavedTitle = '';
-  String _lastSavedBody = '';
+bool _bookmarksLoaded = false;
+bool _historyLoaded = false;
 
-  final NewsDraftLocalStorage _draftStorage;
+Future<void> loadBookmarks({bool forceRefresh = false}) async {
+  if (_bookmarksLoaded && !forceRefresh) return;
 
-  CreateNewsViewModel(this._draftStorage);
+  _isLoadingBookmarks = true;
+  notifyListeners();
 
-  void updateTitle(String value) {
-    _title = value;
-    notifyListeners();
-    _scheduleAutosave();
+  _bookmarks = await _bookmarkRepository.getBookmarks();
+  _bookmarksLoaded = true;   // ✔ cache en memoria
+
+  _isLoadingBookmarks = false;
+  notifyListeners();
+}
+
+Future<void> loadHistory({int? limit, bool forceRefresh = false}) async {
+  if (_historyLoaded && !forceRefresh) return;
+
+  _isLoadingHistory = true;
+  notifyListeners();
+
+  final results = await _historyRepository.getAllHistory();
+
+  const maxEntries = 100; // ✔ límite de UI
+  if (results.length > maxEntries) {
+    _history = results.sublist(results.length - maxEntries);
+  } else {
+    _history = results;
   }
 
-  void updateBody(String value) {
-    _body = value;
-    notifyListeners();
-    _scheduleAutosave();
-  }
-
-  void _scheduleAutosave() {
-    _autosaveTimer?.cancel();
-
-    // Si no hay cambios reales, no hacemos nada
-    if (_title == _lastSavedTitle && _body == _lastSavedBody) {
-      return;
-    }
-
-    _autosaveTimer = Timer(_autosaveDelay, () async {
-      await _draftStorage.saveDraft(
-        title: _title,
-        body: _body,
-      );
-      _lastSavedTitle = _title;
-      _lastSavedBody = _body;
-    });
-  }
-
-  @override
-  void dispose() {
-    _autosaveTimer?.cancel();
-    super.dispose();
-  }
+  _historyLoaded = true;
+  _isLoadingHistory = false;
+  notifyListeners();
 }
 ```
+
 ### **Performance After**
-<img width="1430" height="570" alt="create_new_after" src="https://github.com/user-attachments/assets/af0b0c49-7e3c-445d-adb0-8ad433ac3985" />
+<img width="1431" height="574" alt="bookmarks_history_after" src="https://github.com/user-attachments/assets/3ca8eed4-bd32-4b9e-a050-e4c85a337629" />
 
 ### **Impact (After Profiling)**
 - Tab switching became instant  
@@ -852,6 +912,25 @@ The app executed many initialization tasks before `runApp`, such as cache loadin
 
 This indicated that heavy work was blocking the first frame.
 
+### **Performance Before**
+<img width="829" height="494" alt="launch_login_before" src="https://github.com/user-attachments/assets/bc2de3ca-f011-4f23-bc7b-ac9b1ea57516" />
+
+### **Code Before**
+```dart
+WidgetsFlutterBinding.ensureInitialized();
+
+await Supabase.initialize(...);
+await Hive.initFlutter();
+await Hive.openBox('theme_settings');
+await Hive.openBox('news_cache');  
+await Hive.openBox('comments_cache');
+await Hive.openBox('ratings_cache');
+await ImageCacheService.ensureBoxOpened();
+
+runApp(const PuntoNeutroApp());  
+
+```
+
 ### **Identified Problem**
 Initialization was front-loaded. Many expensive operations ran synchronously before the UI appeared, delaying rendering and producing startup jank.
 
@@ -865,6 +944,37 @@ Only the minimal services required for UI rendering were initialized early.
 Heavy tasks—cache box opening, worker setup, and service warming—were moved to a post-frame callback so they run in the background.
 
 This ensures faster rendering without sacrificing functionality.
+
+### **Implementation**
+```dart
+Future<void> _initializeCriticalServices() async {
+  await Hive.initFlutter();
+  await Hive.openBox('theme_settings');     // ✔ solo lo necesario
+
+  await Supabase.initialize(...);           // ✔ necesario para arrancar
+}
+
+Future<void> _initializeDeferredServices() async {
+  await Hive.openBox('news_cache');         // ✔ ahora diferido
+  await Hive.openBox('comments_cache');
+  await Hive.openBox('ratings_cache');
+
+  await ImageCacheService.ensureBoxOpened(); // pesado → diferido
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await _initializeCriticalServices();
+
+  runApp(const PuntoNeutroApp());
+
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    _initializeDeferredServices();  // ✔ ya no bloquea el launch
+  });
+}
+```
+### **Performance After**
+<img width="1431" height="651" alt="launch_login_after" src="https://github.com/user-attachments/assets/1940455e-6f28-4902-8594-70d9845a7ae1" />
 
 ### **Impact (After Profiling)**
 - Noticeable reduction in initial frame jank  
