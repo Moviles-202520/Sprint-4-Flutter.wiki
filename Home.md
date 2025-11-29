@@ -683,6 +683,7 @@ As a result, the search experience felt "heavy," and the profiler showed visible
 ### **Micro-Optimization Strategy**
 A 350 ms debounce strategy was applied to the search input. Instead of processing on every keystroke, the ViewModel waits until the user briefly pauses typing. Only then are suggestions fetched and UI updates triggered.
 
+### **Implementation**
 ```dart
 void updateQuery(String value) {
   _query = value;
@@ -721,6 +722,15 @@ The debounce mechanism improved responsiveness and reduced unnecessary workload.
 ---
 
 ## 2. Create News – Autosave Throttling
+
+### **Performance Before**
+<img width="1435" height="552" alt="create_new_before" src="https://github.com/user-attachments/assets/682f2f95-4099-4037-afc5-b026d53942ef" />
+
+
+### **Code Before**
+```dart
+
+```
 
 ### **Initial Observation (Baseline)**
 The Create News screen executed autosave operations too frequently. Each small text change triggered immediate disk writes, which caused frame delays and visible jank when typing longer content.
@@ -766,6 +776,61 @@ Two improvements were added:
 - **History size limit:** Only the latest portion of the history (e.g., 100 entries) is shown in the UI to avoid heavy list rendering.
 
 Explicit refresh operations continue to work normally.
+
+### **Implementation**
+
+```dart
+class CreateNewsViewModel extends ChangeNotifier {
+  String _title = '';
+  String _body = '';
+  Timer? _autosaveTimer;
+  static const _autosaveDelay = Duration(seconds: 2);
+  String _lastSavedTitle = '';
+  String _lastSavedBody = '';
+
+  final NewsDraftLocalStorage _draftStorage;
+
+  CreateNewsViewModel(this._draftStorage);
+
+  void updateTitle(String value) {
+    _title = value;
+    notifyListeners();
+    _scheduleAutosave();
+  }
+
+  void updateBody(String value) {
+    _body = value;
+    notifyListeners();
+    _scheduleAutosave();
+  }
+
+  void _scheduleAutosave() {
+    _autosaveTimer?.cancel();
+
+    // Si no hay cambios reales, no hacemos nada
+    if (_title == _lastSavedTitle && _body == _lastSavedBody) {
+      return;
+    }
+
+    _autosaveTimer = Timer(_autosaveDelay, () async {
+      await _draftStorage.saveDraft(
+        title: _title,
+        body: _body,
+      );
+      _lastSavedTitle = _title;
+      _lastSavedBody = _body;
+    });
+  }
+
+  @override
+  void dispose() {
+    _autosaveTimer?.cancel();
+    super.dispose();
+  }
+}
+```
+### **Performance After**
+<img width="1430" height="570" alt="create_new_after" src="https://github.com/user-attachments/assets/af0b0c49-7e3c-445d-adb0-8ad433ac3985" />
 
 ### **Impact (After Profiling)**
 - Tab switching became instant  
